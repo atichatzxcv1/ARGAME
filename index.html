@@ -1,0 +1,959 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AR Cute Math Game: สลับแปลงเศษส่วนและทศนิยม</title>
+    
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- Google Fonts -->
+    <link href="https://fonts.googleapis.com/css2?family=Kanit:wght@400;600;800&display=swap" rel="stylesheet">
+    
+    <!-- MediaPipe Libraries -->
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/control_utils/control_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden;
+            font-family: 'Kanit', sans-serif;
+            background-color: #2b1055;
+        }
+        
+        #input_video {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100vw;
+            height: 100vh;
+            object-fit: cover;
+            transform: scaleX(-1);
+            z-index: 1;
+            opacity: 0.45;
+        }
+
+        #output_canvas {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100vw;
+            height: 100vh;
+            z-index: 10;
+            cursor: none;
+        }
+
+        #loader {
+            position: absolute;
+            inset: 0;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            z-index: 50;
+            background: rgba(255, 192, 203, 0.25);
+            backdrop-filter: blur(12px);
+            -webkit-backdrop-filter: blur(12px);
+        }
+        
+        .spinner {
+            border: 5px solid rgba(255, 255, 255, 0.4);
+            border-top: 5px solid #ff70a6;
+            border-radius: 50%;
+            width: 60px;
+            height: 60px;
+            animation: spin 1s linear infinite;
+        }
+
+        @keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
+    </style>
+</head>
+<body>
+
+    <video id="input_video" autoplay playsinline></video>
+    <canvas id="output_canvas"></canvas>
+
+    <div id="loader" class="text-white text-2xl font-semibold drop-shadow-md">
+        <div class="spinner mb-4"></div>
+        <p class="text-pink-100 font-bold">✨ กำลังเตรียมความฟรุ้งฟริ๊งและโมเดล AI... ✨</p>
+        <p class="text-sm font-normal mt-2 text-pink-200">อนุญาตให้ใช้งานกล้องเพื่อเริ่มเล่นนะคะ</p>
+    </div>
+
+    <script>
+        const videoElement = document.getElementById('input_video');
+        const canvasElement = document.getElementById('output_canvas');
+        const canvasCtx = canvasElement.getContext('2d');
+        const loader = document.getElementById('loader');
+
+        let width = window.innerWidth;
+        let height = window.innerHeight;
+        canvasElement.width = width;
+        canvasElement.height = height;
+
+        window.addEventListener('resize', () => {
+            width = window.innerWidth;
+            height = window.innerHeight;
+            canvasElement.width = width;
+            canvasElement.height = height;
+            initBackgroundSparkles();
+        });
+
+        let gameState = 'START'; 
+        
+        const TOTAL_QUESTIONS = 10;
+        const TIME_PER_QUESTION = 20;
+        let currentQuestionIndex = 0;
+        let score = 0;
+        let wrongAttempts = 0;
+        let timeLeft = TIME_PER_QUESTION;
+        let lastTime = Date.now();
+        
+        let totalTimeUsed = 0; 
+        let questionStartTime = 0; 
+        let isTransitioning = false; 
+
+        let questions = [];
+        let balloons = [];
+        let particles = [];
+        let bgSparkles = [];
+        let buttons = [];
+
+        let cursor = { x: width/2, y: height/2, isPinching: false, state: 'normal' }; 
+        let handDetected = false;
+        let landmarksData = null;
+        let prevPinching = false;
+        let controlSource = 'none'; 
+        
+        let pinchResult = { text: '', time: 0 }; 
+
+        const pastelColors = ['#FFB7B2', '#FFDAC1', '#E2F0CB', '#B5EAD7', '#C7CEEA', '#F3C4FB'];
+
+        function initBackgroundSparkles() {
+            bgSparkles = [];
+            for (let i = 0; i < 35; i++) {
+                bgSparkles.push({
+                    x: Math.random() * width,
+                    y: Math.random() * height,
+                    size: Math.random() * 8 + 3,
+                    speedY: Math.random() * 0.6 + 0.2,
+                    alpha: Math.random(),
+                    alphaSpeed: Math.random() * 0.02 + 0.005,
+                    color: pastelColors[Math.floor(Math.random() * pastelColors.length)]
+                });
+            }
+        }
+        initBackgroundSparkles();
+
+        function drawFraction(ctx, num, den, x, y, fontSize = 24, color = '#2d3436') {
+            ctx.save();
+            ctx.fillStyle = color;
+            ctx.strokeStyle = color;
+            ctx.font = `bold ${fontSize}px Kanit`;
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+
+            const numStr = num.toString();
+            const denStr = den.toString();
+            const numW = ctx.measureText(numStr).width;
+            const denW = ctx.measureText(denStr).width;
+            const barW = Math.max(numW, denW) + 12;
+
+            ctx.fillText(numStr, x, y - fontSize * 0.55);
+            
+            ctx.beginPath();
+            ctx.lineWidth = Math.max(2.5, fontSize / 9);
+            ctx.lineCap = 'round';
+            ctx.moveTo(x - barW / 2, y);
+            ctx.lineTo(x + barW / 2, y);
+            ctx.stroke();
+
+            ctx.fillText(denStr, x, y + fontSize * 0.6);
+            ctx.restore();
+        }
+
+        function drawCuteFace(ctx, x, y, faceType = 0) {
+            ctx.save();
+            ctx.fillStyle = '#2d3436';
+            ctx.beginPath();
+            if (faceType === 2) {
+                ctx.lineWidth = 2.5;
+                ctx.strokeStyle = '#2d3436';
+                ctx.arc(x - 14, y - 4, 4, Math.PI, 0);
+                ctx.stroke();
+                ctx.beginPath();
+                ctx.arc(x + 14, y - 4, 4, Math.PI, 0);
+                ctx.stroke();
+            } else {
+                ctx.arc(x - 14, y - 4, 3.5, 0, Math.PI * 2);
+                ctx.arc(x + 14, y - 4, 3.5, 0, Math.PI * 2);
+                ctx.fill();
+            }
+
+            ctx.fillStyle = 'rgba(255, 105, 180, 0.55)';
+            ctx.beginPath();
+            ctx.arc(x - 20, y + 1, 5, 0, Math.PI * 2);
+            ctx.arc(x + 20, y + 1, 5, 0, Math.PI * 2);
+            ctx.fill();
+
+            ctx.strokeStyle = '#2d3436';
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            if (faceType === 0) {
+                ctx.arc(x, y - 1, 5, 0.1 * Math.PI, 0.9 * Math.PI);
+            } else if (faceType === 1) {
+                ctx.arc(x - 2.5, y - 1, 2.5, 0, Math.PI);
+                ctx.arc(x + 2.5, y - 1, 2.5, 0, Math.PI);
+            } else {
+                ctx.arc(x, y + 2, 2.5, 0, Math.PI * 2);
+            }
+            ctx.stroke();
+            ctx.restore();
+        }
+
+        function drawCuteBunny(ctx, x, y) {
+            ctx.save();
+            ctx.fillStyle = '#FFF';
+            ctx.beginPath();
+            ctx.ellipse(x - 18, y - 45, 10, 25, -0.1, 0, Math.PI * 2);
+            ctx.ellipse(x + 18, y - 45, 10, 25, 0.1, 0, Math.PI * 2);
+            ctx.fill();
+            
+            ctx.fillStyle = '#FFB7B2';
+            ctx.beginPath();
+            ctx.ellipse(x - 18, y - 45, 5, 16, -0.1, 0, Math.PI * 2);
+            ctx.ellipse(x + 18, y - 45, 5, 16, 0.1, 0, Math.PI * 2);
+            ctx.fill();
+
+            ctx.fillStyle = '#FFF';
+            ctx.beginPath();
+            ctx.arc(x, y - 10, 32, 0, Math.PI * 2);
+            ctx.fill();
+
+            drawCuteFace(ctx, x, y - 10, 1);
+            ctx.restore();
+        }
+
+        function generateQuestions() {
+            questions = [];
+            const denominators = [10, 100, 1000];
+            
+            for (let i = 0; i < TOTAL_QUESTIONS; i++) {
+                const type = Math.random() < 0.5 ? 'FRAC_TO_DEC' : 'DEC_TO_FRAC';
+                const denominator = denominators[Math.floor(Math.random() * denominators.length)];
+                
+                let minNum = denominator === 10 ? 1 : (denominator === 100 ? 11 : 101);
+                let maxNum = denominator - 1;
+                let numerator = Math.floor(Math.random() * (maxNum - minNum + 1)) + minNum;
+                
+                let val = parseFloat((numerator / denominator).toFixed(3));
+                
+                let correctChoice = {
+                    isFrac: type === 'DEC_TO_FRAC',
+                    num: numerator,
+                    den: denominator,
+                    valStr: val.toString(),
+                    val: val
+                };
+
+                let choices = [correctChoice];
+                let candidates = [];
+
+                if (type === 'FRAC_TO_DEC') {
+                    let d1 = denominator === 100 ? 10 : (denominator === 10 ? 100 : 100);
+                    let d2 = denominator === 100 ? 1000 : (denominator === 1000 ? 100 : 10);
+                    
+                    let val1 = parseFloat((numerator / d1).toFixed(3));
+                    let val2 = parseFloat((numerator / d2).toFixed(3));
+                    
+                    let numStr = numerator.toString();
+                    let swappedNum = numStr.length > 1 ? parseInt(numStr.split('').reverse().join('')) : numerator + 2;
+                    let val3 = parseFloat((swappedNum / denominator).toFixed(3));
+                    let val4 = parseFloat((numerator / (denominator * 10)).toFixed(3));
+
+                    candidates.push(val1, val2, val3, val4);
+
+                    for (let cVal of candidates) {
+                        if (choices.length >= 4) break;
+                        if (cVal > 0 && cVal <= 10 && cVal !== val && !choices.some(c => c.val === cVal)) {
+                            choices.push({
+                                isFrac: false,
+                                num: 0,
+                                den: 1,
+                                valStr: cVal.toString(),
+                                val: cVal
+                            });
+                        }
+                    }
+                } else { 
+                    for (let d of denominators) {
+                        if (d !== denominator) {
+                            let cVal = parseFloat((numerator / d).toFixed(3));
+                            candidates.push({ num: numerator, den: d, val: cVal });
+                        }
+                    }
+
+                    let numStr = numerator.toString();
+                    if (numStr.length > 1) {
+                        let swappedNum = parseInt(numStr.split('').reverse().join(''));
+                        let cVal = parseFloat((swappedNum / denominator).toFixed(3));
+                        candidates.push({ num: swappedNum, den: denominator, val: cVal });
+                    }
+
+                    if (numStr.length === 2) {
+                        let zeroInserted = parseInt(numStr[0] + '0' + numStr[1]);
+                        let cVal = parseFloat((zeroInserted / 1000).toFixed(3));
+                        candidates.push({ num: zeroInserted, den: 1000, val: cVal });
+                    }
+
+                    for (let cand of candidates) {
+                        if (choices.length >= 4) break;
+                        if (!choices.some(c => c.num === cand.num && c.den === cand.den)) {
+                            choices.push({
+                                isFrac: true,
+                                num: cand.num,
+                                den: cand.den,
+                                valStr: cand.val.toString(),
+                                val: cand.val
+                            });
+                        }
+                    }
+                }
+
+                let safetyCount = 0;
+                while (choices.length < 4 && safetyCount < 50) {
+                    safetyCount++;
+                    let randD = denominators[Math.floor(Math.random() * denominators.length)];
+                    let randN = Math.floor(Math.random() * 90) + 10;
+                    let randVal = parseFloat((randN / randD).toFixed(3));
+                    
+                    if (type === 'FRAC_TO_DEC') {
+                        if (!choices.some(c => c.val === randVal)) {
+                            choices.push({
+                                isFrac: false,
+                                num: 0,
+                                den: 1,
+                                valStr: randVal.toString(),
+                                val: randVal
+                            });
+                        }
+                    } else {
+                        if (!choices.some(c => c.num === randN && c.den === randD)) {
+                            choices.push({
+                                isFrac: true,
+                                num: randN,
+                                den: randD,
+                                valStr: randVal.toString(),
+                                val: randVal
+                            });
+                        }
+                    }
+                }
+                
+                choices.sort(() => Math.random() - 0.5);
+
+                questions.push({
+                    type: type,
+                    numerator: numerator,     
+                    denominator: denominator, 
+                    val: val,
+                    choices: choices
+                });
+            }
+        }
+
+        function initBalloons() {
+            balloons = [];
+            const currentQ = questions[currentQuestionIndex];
+            if(!currentQ) return;
+
+            const padding = 150;
+            const quadrants = [
+                { xMin: padding, xMax: width/2 - padding, yMin: height*0.35, yMax: height - padding },
+                { xMin: width/2 + padding, xMax: width - padding, yMin: height*0.35, yMax: height - padding },
+                { xMin: padding, xMax: width/2 - padding, yMin: padding + 50, yMax: height/2 - padding },
+                { xMin: width/2 + padding, xMax: width - padding, yMin: padding + 50, yMax: height/2 - padding }
+            ].sort(() => Math.random() - 0.5);
+
+            for (let i = 0; i < 4; i++) {
+                let q = quadrants[i];
+                let choice = currentQ.choices[i];
+                
+                let isCorrect = false;
+                if (currentQ.type === 'DEC_TO_FRAC') {
+                    isCorrect = (choice.num === currentQ.numerator && choice.den === currentQ.denominator);
+                } else {
+                    isCorrect = (choice.val === currentQ.val);
+                }
+
+                let bx, by, distToCursor;
+                let attempts = 0;
+                do {
+                    bx = Math.random() * (q.xMax - q.xMin) + q.xMin;
+                    by = Math.random() * (q.yMax - q.yMin) + q.yMin;
+                    let dx = bx - cursor.x;
+                    let dy = by - cursor.y;
+                    distToCursor = Math.sqrt(dx*dx + dy*dy);
+                    attempts++;
+                } while (distToCursor < 120 && attempts < 20);
+
+                balloons.push({
+                    id: i,
+                    choiceData: choice,
+                    isCorrect: isCorrect,
+                    x: bx,
+                    y: by,
+                    vx: (Math.random() - 0.5) * 1.8, 
+                    vy: (Math.random() - 0.5) * 1.8, 
+                    r: 72 + Math.random() * 5, 
+                    color: pastelColors[i % pastelColors.length],
+                    faceType: Math.floor(Math.random() * 3),
+                    active: true
+                });
+            }
+            wrongAttempts = 0;
+            timeLeft = TIME_PER_QUESTION;
+            lastTime = Date.now();
+            questionStartTime = Date.now();
+            cursor.state = 'normal';
+            isTransitioning = false; 
+        }
+
+        function createParticles(x, y, color) {
+            for (let i = 0; i < 25; i++) {
+                particles.push({
+                    x: x, y: y,
+                    vx: (Math.random() - 0.5) * 12,
+                    vy: (Math.random() - 0.5) * 12,
+                    r: Math.random() * 6 + 3,
+                    color: color,
+                    isStar: Math.random() > 0.4,
+                    life: 1.0 
+                });
+            }
+        }
+
+        function setupButtons() {
+            buttons = [];
+            if (gameState === 'START') {
+                buttons.push({
+                    id: 'btn_start', text: '✨ เข้าสู่เกม ✨',
+                    x: width / 2, y: height / 2 + 20, w: 320, h: 80,
+                    color: 'rgba(255, 182, 193, 0.75)', textColor: '#2d3436', hoverColor: 'rgba(255, 105, 180, 0.9)'
+                });
+            } else if (gameState === 'INSTRUCT') {
+                buttons.push({
+                    id: 'btn_play', text: '🚀 เริ่มความสนุกเลย!',
+                    x: width / 2, y: height - 110, w: 280, h: 75,
+                    color: 'rgba(181, 234, 215, 0.85)', textColor: '#2d3436', hoverColor: 'rgba(100, 220, 180, 1)'
+                });
+            } else if (gameState === 'GAMEOVER') {
+                buttons.push({
+                    id: 'btn_restart', text: '🔄 เล่นอีกครั้งนะ',
+                    x: width / 2, y: height - 120, w: 260, h: 75,
+                    color: 'rgba(199, 206, 234, 0.85)', textColor: '#2d3436', hoverColor: 'rgba(150, 170, 240, 1)'
+                });
+            }
+        }
+
+        function startGame() {
+            generateQuestions();
+            currentQuestionIndex = 0;
+            score = 0;
+            totalTimeUsed = 0;
+            isTransitioning = false;
+            initBalloons();
+            gameState = 'PLAYING';
+            setupButtons();
+        }
+
+        function handleAction(actionX, actionY) {
+            if (isTransitioning) return; 
+
+            if (gameState === 'PLAYING') {
+                for (let i = 0; i < balloons.length; i++) {
+                    let b = balloons[i];
+                    if (!b.active) continue;
+
+                    let dx = actionX - b.x;
+                    let dy = actionY - b.y;
+                    let dist = Math.sqrt(dx * dx + dy * dy);
+
+                    if (dist < b.r) {
+                        if (b.isCorrect) {
+                            isTransitioning = true; 
+                            cursor.state = 'success';
+                            score += 10;
+                            
+                            let timeSpent = (Date.now() - questionStartTime) / 1000;
+                            totalTimeUsed += timeSpent;
+                            
+                            pinchResult = { text: '💖 ถูกต้องเก่งมาก!', time: Date.now() };
+                            createParticles(b.x, b.y, '#FFB7B2');
+                            
+                            setTimeout(() => {
+                                currentQuestionIndex++;
+                                if (currentQuestionIndex >= TOTAL_QUESTIONS) {
+                                    gameState = 'GAMEOVER';
+                                    isTransitioning = false; // ปลดล็อกรับคำสั่งเมื่อจบเกม
+                                    setupButtons();
+                                } else {
+                                    initBalloons();
+                                }
+                            }, 600);
+
+                        } else {
+                            cursor.state = 'error';
+                            wrongAttempts++;
+                            score = Math.max(0, score - 5); 
+                            b.active = false;
+                            pinchResult = { text: '❌ ลองใหม่อีกทีนะ!', time: Date.now() };
+                            createParticles(b.x, b.y, '#FF6B6B');
+                        }
+                        break;
+                    }
+                }
+            } else {
+                for (let btn of buttons) {
+                    if (actionX > btn.x - btn.w/2 && actionX < btn.x + btn.w/2 &&
+                        actionY > btn.y - btn.h/2 && actionY < btn.y + btn.h/2) {
+                        
+                        if (btn.id === 'btn_start') {
+                            gameState = 'INSTRUCT';
+                            setupButtons();
+                        } else if (btn.id === 'btn_play') {
+                            startGame();
+                        } else if (btn.id === 'btn_restart') {
+                            startGame(); // เริ่มเกมใหม่ทันทีเมื่อกดปุ่ม restart
+                        }
+                        cursor.state = 'success';
+                        setTimeout(() => cursor.state = 'normal', 500);
+                        break;
+                    }
+                }
+            }
+        }
+
+        canvasElement.addEventListener('mousemove', (e) => {
+            if(!handDetected) {
+                cursor.x = e.clientX;
+                cursor.y = e.clientY;
+                controlSource = 'mouse';
+            }
+        });
+        canvasElement.addEventListener('mousedown', (e) => {
+            if(!handDetected) {
+                cursor.isPinching = true;
+                handleAction(cursor.x, cursor.y);
+            }
+        });
+        canvasElement.addEventListener('mouseup', () => {
+            if(!handDetected) cursor.isPinching = false;
+        });
+        
+        canvasElement.addEventListener('touchmove', (e) => {
+            if(!handDetected && e.touches.length > 0) {
+                cursor.x = e.touches[0].clientX;
+                cursor.y = e.touches[0].clientY;
+                controlSource = 'mouse';
+            }
+        });
+        canvasElement.addEventListener('touchstart', (e) => {
+            if(!handDetected && e.touches.length > 0) {
+                cursor.x = e.touches[0].clientX;
+                cursor.y = e.touches[0].clientY;
+                cursor.isPinching = true;
+                handleAction(cursor.x, cursor.y);
+            }
+        });
+        canvasElement.addEventListener('touchend', () => {
+            if(!handDetected) cursor.isPinching = false;
+        });
+
+        function onResults(results) {
+            if (loader.style.display !== 'none') {
+                loader.style.display = 'none';
+                setupButtons();
+            }
+
+            if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+                handDetected = true;
+                controlSource = 'hand';
+                landmarksData = results.multiHandLandmarks[0];
+            } else {
+                handDetected = false;
+                landmarksData = null;
+            }
+        }
+
+        const hands = new Hands({locateFile: (file) => {
+            return `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`;
+        }});
+        
+        hands.setOptions({
+            maxNumHands: 1,
+            modelComplexity: 1,
+            minDetectionConfidence: 0.75,
+            minTrackingConfidence: 0.75,
+            selfieMode: true 
+        });
+        hands.onResults(onResults);
+
+        const camera = new Camera(videoElement, {
+            onFrame: async () => {
+                await hands.send({image: videoElement});
+            },
+            width: 1280,
+            height: 720
+        });
+        camera.start();
+
+        function drawCuteGlassPanel(ctx, x, y, w, h, radius, bgColor = 'rgba(255, 255, 255, 0.65)') {
+            ctx.save();
+            ctx.fillStyle = bgColor;
+            ctx.shadowColor = 'rgba(255, 182, 193, 0.4)';
+            ctx.shadowBlur = 20;
+            ctx.beginPath();
+            ctx.roundRect(x - w/2, y - h/2, w, h, radius);
+            ctx.fill();
+            
+            ctx.strokeStyle = 'rgba(255, 255, 255, 0.9)';
+            ctx.lineWidth = 3;
+            ctx.stroke();
+            ctx.restore();
+        }
+
+        function gameLoop() {
+            canvasCtx.clearRect(0, 0, width, height);
+            
+            for (let sp of bgSparkles) {
+                sp.y -= sp.speedY;
+                sp.alpha += sp.alphaSpeed;
+                if (sp.alpha > 1 || sp.alpha < 0.2) sp.alphaSpeed *= -1;
+                if (sp.y < -10) sp.y = height + 10;
+
+                canvasCtx.save();
+                canvasCtx.globalAlpha = Math.abs(sp.alpha);
+                canvasCtx.fillStyle = sp.color;
+                canvasCtx.beginPath();
+                canvasCtx.arc(sp.x, sp.y, sp.size, 0, Math.PI * 2);
+                canvasCtx.fill();
+                canvasCtx.restore();
+            }
+
+            canvasCtx.font = 'bold 36px Kanit';
+            canvasCtx.textAlign = 'center';
+            canvasCtx.textBaseline = 'middle';
+
+            if (gameState === 'START') {
+                drawCuteGlassPanel(canvasCtx, width/2, height/2 - 90, 850, 220, 35, 'rgba(255, 240, 245, 0.8)');
+                drawCuteBunny(canvasCtx, width/2, height/2 - 210);
+
+                canvasCtx.fillStyle = '#2d3436';
+                canvasCtx.font = 'bold 46px Kanit';
+                canvasCtx.fillText("🌸 AR Cute Math Game 🌸", width/2, height/2 - 110);
+                canvasCtx.font = '22px Kanit';
+                canvasCtx.fillStyle = '#636e72';
+                canvasCtx.fillText("สลับแปลงเศษส่วนแนวตั้ง & ทศนิยมสุดท้าทาย", width/2, height/2 - 60);
+                canvasCtx.fillText("ชูนิ้วจีบเพื่อเลือก หรือใช้เมาส์คลิกได้เลยจ้า", width/2, height/2 - 25);
+
+            } else if (gameState === 'INSTRUCT') {
+                drawCuteGlassPanel(canvasCtx, width/2, height/2, 780, 420, 35, 'rgba(255, 240, 245, 0.85)');
+                drawCuteBunny(canvasCtx, width/2 - 320, height/2 - 210);
+
+                canvasCtx.fillStyle = '#2d3436';
+                canvasCtx.font = 'bold 38px Kanit';
+                canvasCtx.fillText("✨ วิธีเล่นเกมสุดน่ารัก ✨", width/2, height/2 - 150);
+                
+                canvasCtx.font = '24px Kanit';
+                canvasCtx.textAlign = 'left';
+                const instX = width/2 - 320;
+                canvasCtx.fillText("1. โชว์มือหน้ากล้อง จุดจะติดตามปลายนิ้วชี้ของคุณ", instX, height/2 - 70);
+                canvasCtx.fillText("2. สังเกตตำแหน่งทศนิยมและตัวส่วนให้ดีก่อนตอบ!", instX, height/2 - 20);
+                canvasCtx.fillText("3. 'จีบนิ้ว' (นิ้วโป้งแตะนิ้วชี้) เพื่อเลือกคำตอบ", instX, height/2 + 30);
+                canvasCtx.fillText("4. เศษส่วนจะแสดงเป็นแนวตั้งมาตรฐาน สวยงามเข้าใจง่าย!", instX, height/2 + 80);
+                canvasCtx.textAlign = 'center';
+
+            } else if (gameState === 'PLAYING') {
+                let now = Date.now();
+                if (now - lastTime >= 1000 && !isTransitioning) {
+                    timeLeft--;
+                    lastTime = now;
+                    if (timeLeft <= 0) {
+                        isTransitioning = true; 
+                        cursor.state = 'error';
+                        totalTimeUsed += TIME_PER_QUESTION;
+                        pinchResult = { text: '⏰ หมดเวลาแล้วจ้า!', time: Date.now() };
+                        setTimeout(() => {
+                            currentQuestionIndex++;
+                            if (currentQuestionIndex >= TOTAL_QUESTIONS) {
+                                gameState = 'GAMEOVER';
+                                isTransitioning = false; // ปลดล็อกรับคำสั่งเมื่อจบเกม
+                                setupButtons();
+                            } else {
+                                initBalloons();
+                            }
+                        }, 1000);
+                    }
+                }
+
+                drawCuteGlassPanel(canvasCtx, width/2, 95, 860, 135, 25, 'rgba(255, 255, 255, 0.8)');
+                
+                const currentQ = questions[currentQuestionIndex];
+                let centerY = 95;
+
+                if (currentQ.type === 'FRAC_TO_DEC') {
+                    let fracX = width/2 - 40;
+                    drawFraction(canvasCtx, currentQ.numerator, currentQ.denominator, fracX, centerY, 32, '#2d3436');
+
+                    canvasCtx.fillStyle = '#2d3436';
+                    canvasCtx.font = 'bold 42px Kanit';
+                    canvasCtx.textAlign = 'left';
+                    canvasCtx.fillText(" =  ?", fracX + 50, centerY);
+                    canvasCtx.textAlign = 'center'; 
+                } else {
+                    canvasCtx.fillStyle = '#2d3436';
+                    canvasCtx.font = 'bold 44px Kanit';
+                    canvasCtx.fillText(`${currentQ.val}  =  ?`, width/2 - 20, centerY);
+                }
+
+                canvasCtx.font = 'bold 26px Kanit';
+                canvasCtx.fillStyle = '#ff70a6';
+                canvasCtx.textAlign = 'left';
+                canvasCtx.fillText(`⏱️ เวลา: ${Math.max(0, timeLeft)}s`, width/2 - 390, 95);
+                
+                canvasCtx.fillStyle = '#00b894';
+                canvasCtx.textAlign = 'right';
+                canvasCtx.fillText(`⭐ คะแนน: ${score}`, width/2 + 390, 80);
+                
+                canvasCtx.fillStyle = '#636e72';
+                canvasCtx.fillText(`ข้อที่ ${currentQuestionIndex + 1}/${TOTAL_QUESTIONS}`, width/2 + 390, 115);
+                canvasCtx.textAlign = 'center';
+
+                for (let i = 0; i < balloons.length; i++) {
+                    let b = balloons[i];
+                    if (!b.active) continue;
+
+                    b.x += b.vx;
+                    b.y += b.vy;
+
+                    if (b.x - b.r < 0 || b.x + b.r > width) b.vx *= -1;
+                    if (b.y - b.r < 180 || b.y + b.r > height) b.vy *= -1; 
+
+                    for (let j = i + 1; j < balloons.length; j++) {
+                        let b2 = balloons[j];
+                        if (!b2.active) continue;
+                        let dx = b.x - b2.x;
+                        let dy = b.y - b2.y;
+                        let dist = Math.sqrt(dx*dx + dy*dy);
+                        let minDist = b.r + b2.r;
+                        if (dist < minDist) {
+                            let tempVx = b.vx, tempVy = b.vy;
+                            b.vx = b2.vx; b.vy = b2.vy;
+                            b2.vx = tempVx; b2.vy = tempVy;
+                            
+                            let overlap = minDist - dist;
+                            b.x += (dx/dist) * (overlap/2);
+                            b.y += (dy/dist) * (overlap/2);
+                            b2.x -= (dx/dist) * (overlap/2);
+                            b2.y -= (dy/dist) * (overlap/2);
+                        }
+                    }
+
+                    canvasCtx.save();
+                    canvasCtx.fillStyle = b.color;
+                    canvasCtx.shadowColor = 'rgba(255, 182, 193, 0.5)';
+                    canvasCtx.shadowBlur = 12;
+                    
+                    canvasCtx.beginPath();
+                    canvasCtx.arc(b.x, b.y, b.r, 0, Math.PI * 2);
+                    canvasCtx.fill();
+                    
+                    canvasCtx.beginPath();
+                    canvasCtx.moveTo(b.x, b.y + b.r);
+                    canvasCtx.lineTo(b.x - 8, b.y + b.r + 14);
+                    canvasCtx.lineTo(b.x + 8, b.y + b.r + 14);
+                    canvasCtx.closePath();
+                    canvasCtx.fill();
+
+                    canvasCtx.fillStyle = 'rgba(255,255,255,0.55)';
+                    canvasCtx.beginPath();
+                    canvasCtx.arc(b.x - b.r*0.35, b.y - b.r*0.35, b.r*0.22, 0, Math.PI * 2);
+                    canvasCtx.fill();
+
+                    canvasCtx.restore();
+
+                    drawCuteFace(canvasCtx, b.x, b.y - 25, b.faceType);
+
+                    if (b.choiceData.isFrac) {
+                        drawFraction(canvasCtx, b.choiceData.num, b.choiceData.den, b.x, b.y + 16, 22, '#2d3436');
+                    } else {
+                        canvasCtx.fillStyle = '#2d3436';
+                        canvasCtx.font = 'bold 28px Kanit';
+                        canvasCtx.fillText(b.choiceData.valStr, b.x, b.y + 18);
+                    }
+                }
+
+                for (let i = particles.length - 1; i >= 0; i--) {
+                    let p = particles[i];
+                    p.x += p.vx;
+                    p.y += p.vy;
+                    p.life -= 0.025;
+                    if (p.life <= 0) {
+                        particles.splice(i, 1);
+                    } else {
+                        canvasCtx.save();
+                        canvasCtx.globalAlpha = p.life;
+                        canvasCtx.fillStyle = p.color;
+                        canvasCtx.beginPath();
+                        if (p.isStar) {
+                            canvasCtx.font = '18px Kanit';
+                            canvasCtx.fillText('✨', p.x, p.y);
+                        } else {
+                            canvasCtx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+                            canvasCtx.fill();
+                        }
+                        canvasCtx.restore();
+                    }
+                }
+
+            } else if (gameState === 'GAMEOVER') {
+                drawCuteGlassPanel(canvasCtx, width/2, height/2, 620, 460, 35, 'rgba(255, 240, 245, 0.9)');
+                drawCuteBunny(canvasCtx, width/2, height/2 - 210);
+
+                canvasCtx.fillStyle = '#2d3436';
+                canvasCtx.font = 'bold 50px Kanit';
+                canvasCtx.fillText("🎉 เก่งมากเลย! 🎉", width/2, height/2 - 120);
+                
+                canvasCtx.font = 'bold 42px Kanit';
+                canvasCtx.fillStyle = '#00b894';
+                canvasCtx.fillText(`คะแนนรวม: ${score}`, width/2, height/2 - 45);
+
+                canvasCtx.font = 'bold 30px Kanit';
+                canvasCtx.fillStyle = '#e17055';
+                canvasCtx.fillText(`⏱️ เวลาที่ใช้ไป: ${totalTimeUsed.toFixed(2)} วินาที`, width/2, height/2 + 20);
+                
+                canvasCtx.font = '24px Kanit';
+                canvasCtx.fillStyle = '#636e72';
+                let rank = score >= 90 ? "🌟 ยอดเยี่ยมระดับอัจฉริยะ!" : score >= 60 ? "💖 เก่งมากๆ เลยนะ!" : "พยายามอีกนิดนะสู้ๆ ✌️";
+                canvasCtx.fillText(`ระดับของคุณ: ${rank}`, width/2, height/2 + 75);
+            }
+
+            for (let btn of buttons) {
+                let isHover = cursor.x > btn.x - btn.w/2 && cursor.x < btn.x + btn.w/2 &&
+                              cursor.y > btn.y - btn.h/2 && cursor.y < btn.y + btn.h/2;
+                
+                drawCuteGlassPanel(canvasCtx, btn.x, btn.y, btn.w, btn.h, 40, isHover ? btn.hoverColor : btn.color);
+                canvasCtx.fillStyle = btn.textColor;
+                canvasCtx.font = 'bold 28px Kanit';
+                canvasCtx.fillText(btn.text, btn.x, btn.y + 2);
+                
+                if (isHover && cursor.state === 'normal') cursor.state = 'hover';
+            }
+
+            let isHoveringSomething = false; 
+            
+            if (handDetected && landmarksData) {
+                drawConnectors(canvasCtx, landmarksData, HAND_CONNECTIONS, {color: 'rgba(255, 192, 203, 0.6)', lineWidth: 3});
+                drawLandmarks(canvasCtx, landmarksData, {color: '#FF70A6', lineWidth: 1, radius: 4});
+
+                const indexTip = landmarksData[8];
+                const thumbTip = landmarksData[4];
+
+                cursor.x = indexTip.x * width;
+                cursor.y = indexTip.y * height;
+
+                const dx = (indexTip.x - thumbTip.x) * width;
+                const dy = (indexTip.y - thumbTip.y) * height;
+                const distance = Math.sqrt(dx * dx + dy * dy);
+
+                const PINCH_THRESHOLD = 35;
+                cursor.isPinching = distance < PINCH_THRESHOLD;
+
+                if (cursor.isPinching && !prevPinching) {
+                    handleAction(cursor.x, cursor.y);
+                }
+                prevPinching = cursor.isPinching;
+
+            } else if (controlSource !== 'mouse' && loader.style.display === 'none') {
+                canvasCtx.fillStyle = 'rgba(255, 255, 255, 0.9)';
+                canvasCtx.font = '22px Kanit';
+                canvasCtx.fillText("🌸 กำลังหามือของคุณอยู่... หรือใช้เมาส์เล่นแทนได้น้า 🌸", width/2, height - 30);
+            }
+
+            if (gameState === 'PLAYING') {
+                for (let b of balloons) {
+                    if (b.active) {
+                        let dx = cursor.x - b.x;
+                        let dy = cursor.y - b.y;
+                        if (Math.sqrt(dx*dx + dy*dy) < b.r) {
+                            isHoveringSomething = true;
+                            if(cursor.state === 'normal') cursor.state = 'hover';
+                        }
+                    }
+                }
+            }
+
+            if (cursor.state !== 'success' && cursor.state !== 'error') {
+                if (!isHoveringSomething && !buttons.find(btn => cursor.x > btn.x - btn.w/2 && cursor.x < btn.x + btn.w/2 && cursor.y > btn.y - btn.h/2 && cursor.y < btn.y + btn.h/2)) {
+                    cursor.state = 'normal';
+                }
+            }
+
+            canvasCtx.save();
+            canvasCtx.beginPath();
+            if (cursor.state === 'normal') {
+                canvasCtx.arc(cursor.x, cursor.y, 16, 0, Math.PI * 2);
+                canvasCtx.fillStyle = cursor.isPinching ? 'rgba(255, 105, 180, 0.9)' : 'rgba(255, 182, 193, 0.6)';
+                canvasCtx.fill();
+                canvasCtx.lineWidth = 2.5;
+                canvasCtx.strokeStyle = '#FFF';
+                canvasCtx.stroke();
+            } else if (cursor.state === 'hover') {
+                canvasCtx.arc(cursor.x, cursor.y, 26, 0, Math.PI * 2);
+                canvasCtx.fillStyle = 'rgba(255, 230, 100, 0.4)';
+                canvasCtx.fill();
+                canvasCtx.lineWidth = 3;
+                canvasCtx.strokeStyle = '#FFEAA7';
+                canvasCtx.setLineDash([6, 6]);
+                canvasCtx.stroke();
+            } else if (cursor.state === 'success') {
+                canvasCtx.arc(cursor.x, cursor.y, 30, 0, Math.PI * 2);
+                canvasCtx.fillStyle = 'rgba(85, 239, 196, 0.9)';
+                canvasCtx.fill();
+                canvasCtx.fillStyle = '#fff';
+                canvasCtx.font = '24px Arial';
+                canvasCtx.fillText("✔️", cursor.x, cursor.y + 7);
+            } else if (cursor.state === 'error') {
+                canvasCtx.arc(cursor.x, cursor.y, 30, 0, Math.PI * 2);
+                canvasCtx.fillStyle = 'rgba(255, 118, 117, 0.9)';
+                canvasCtx.fill();
+                canvasCtx.fillStyle = '#fff';
+                canvasCtx.font = 'bold 24px Arial';
+                canvasCtx.fillText("✖", cursor.x, cursor.y + 7);
+            }
+            canvasCtx.restore();
+
+            if (Date.now() - pinchResult.time < 1000) {
+                canvasCtx.font = 'bold 28px Kanit';
+                canvasCtx.fillStyle = pinchResult.text.includes('💖') ? '#00b894' : '#ff70a6';
+                canvasCtx.shadowColor = '#fff';
+                canvasCtx.shadowBlur = 8;
+                canvasCtx.fillText(pinchResult.text, cursor.x, cursor.y - 55);
+                canvasCtx.shadowBlur = 0;
+            } else if (cursor.state === 'success' || cursor.state === 'error') {
+                cursor.state = 'normal'; 
+            }
+
+            requestAnimationFrame(gameLoop);
+        }
+
+        setupButtons();
+        requestAnimationFrame(gameLoop);
+
+    </script>
+</body>
+</html>
